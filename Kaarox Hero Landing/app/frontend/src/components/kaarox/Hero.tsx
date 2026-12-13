@@ -424,7 +424,7 @@ export function Hero() {
       />
 
       {/* Header */}
-      <header className="relative z-40 mx-auto flex max-w-screen-xl items-center justify-between px-5 pt-6 sm:px-8 sm:pt-7 lg:px-12">
+      <header className="relative z-40 mx-auto flex max-w-screen-xl items-center justify-between gap-3 px-5 pt-6 sm:px-8 sm:pt-7 lg:px-12">
         <Reveal from="none" delay={0} immediate>
           <a
             href="#top"
@@ -440,35 +440,43 @@ export function Hero() {
         </Reveal>
 
         <Reveal from="none" delay={90} immediate>
-          <a
-            href={getDownloadUrl()}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="
-              hidden
-              rounded-full
-              border
-              border-border
-              bg-background/65
-              px-5
-              py-2.5
-              text-sm
-              font-semibold
-              text-foreground
-              backdrop-blur-xl
-              transition-colors
-              hover:border-primary
-              hover:text-primary
-              focus-visible:outline-none
-              focus-visible:ring-2
-              focus-visible:ring-primary
-              focus-visible:ring-offset-2
-              focus-visible:ring-offset-background
-              sm:inline-flex
-            "
-          >
-            Get the app
-          </a>
+          <nav aria-label="Main navigation" className="flex items-center justify-end gap-2 sm:gap-3">
+            <a
+              href="#subscriptions"
+              className="inline-flex min-h-11 items-center justify-center rounded-full border border-primary bg-primary/10 px-3 py-2 text-xs font-semibold text-primary transition-colors hover:bg-primary hover:text-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:px-5 sm:text-sm"
+            >
+              Subscriptions
+            </a>
+            <a
+              href={getDownloadUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="
+                hidden
+                rounded-full
+                border
+                border-border
+                bg-background/65
+                px-5
+                py-2.5
+                text-sm
+                font-semibold
+                text-foreground
+                backdrop-blur-xl
+                transition-colors
+                hover:border-primary
+                hover:text-primary
+                focus-visible:outline-none
+                focus-visible:ring-2
+                focus-visible:ring-primary
+                focus-visible:ring-offset-2
+                focus-visible:ring-offset-background
+                sm:inline-flex
+              "
+            >
+              Get the app
+            </a>
+          </nav>
         </Reveal>
       </header>
 
