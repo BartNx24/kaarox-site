@@ -24,7 +24,7 @@ export const webAuthEnabled = true;
 export const webPhoneAuthEnabled = false;
 
 // PayPal Sandbox checkout
-export const paypalSandboxEnabled = false;
+export const paypalSandboxEnabled = true;
 
 // Keep legacy checkout disabled
 export const checkoutEnabled = false;
