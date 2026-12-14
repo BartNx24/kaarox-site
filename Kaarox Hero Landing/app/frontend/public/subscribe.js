@@ -1,8 +1,51 @@
+import { classifySubscription } from './subscription-state.js?v=20261215-1';
 // Load public configuration only after the checkout interface is initialized.
 let config = {};
 const $ = id => document.getElementById(id);
 const plans = Object.freeze({basic:{monthly:9,annual:81,discount:25},standard:{monthly:19,annual:171,discount:25},premium:{monthly:39,annual:257.40,discount:45}});
 let lang='en', auth, sdk, api, phoneCall, busy=false, authReady=false;
+let autoCheckedReturn=false;
+let firestoreSdk, firestore, subscriptionData=null, subscriptionUid=null, subscriptionPhase='idle', subscriptionRequest=0;
+const currentSubscription=()=>subscriptionPhase==='ready' && subscriptionUid===auth?.currentUser?.uid ? classifySubscription(subscriptionData,subscriptionUid) : {state:subscriptionPhase,canPurchase:false};
+async function refreshSubscription(user=auth?.currentUser){
+  const request=++subscriptionRequest;
+  subscriptionData=null;subscriptionUid=user?.uid||null;subscriptionPhase=user?'loading':'idle';render();
+  if(!user)return false;
+  try {
+    if(!firestore || !firestoreSdk)throw Error('Firestore unavailable');
+    const snap=await firestoreSdk.getDocFromServer(firestoreSdk.doc(firestore,'SubscriptionEntitlements',user.uid));
+    if(request!==subscriptionRequest || auth?.currentUser?.uid!==user.uid)return false;
+    subscriptionData=snap.exists()?snap.data():null;subscriptionPhase='ready';
+  } catch(e) {
+    if(request!==subscriptionRequest || auth?.currentUser?.uid!==user.uid)return false;
+    subscriptionPhase='error';console.warn('Subscription lookup failed:',e.code||'unknown');
+  }
+  render();return currentSubscription().canPurchase===true;
+}
+function renderSubscription(user){
+  $('currentSubscription').hidden=!user;
+  if(!user)return;
+  const s=currentSubscription();
+  const planNames={free:t('Free','Gratuit'),trial:t('Trial','Essai'),basic:'Basic',standard:'Standard',premium:'Premium'};
+  const labels={loading:t('Checking…','Vérification…'),error:t('Unavailable','Indisponible'),unknown:t('Not confirmed','Non confirmé'),idle:t('Checking…','Vérification…'),free:t('Free access','Accès gratuit'),active:t('Active','Actif'),ended:t('Ended','Terminé'),pending:t('Pending / on hold','En attente / suspendu'),review:t('Needs review','À vérifier'),test:t('Test record','Dossier de test')};
+  $('currentPlanLabel').textContent=s.state==='ended'?t('Previous plan','Offre précédente'):['review','test','pending'].includes(s.state)?t('Recorded plan','Offre enregistrée'):t('Current plan','Offre actuelle');
+  $('currentPlan').textContent=planNames[s.plan]||'—';
+  $('currentState').textContent=labels[s.state]||labels.unknown;$('currentState').dataset.state=s.state;
+  $('subscriptionDetails').hidden=!s.plan;
+  $('currentProvider').textContent=({apple:'Apple App Store',google:'Google Play',paypal:'PayPal'})[s.provider]||'—';
+  $('currentPeriod').textContent=s.period==='monthly'?t('Monthly','Mensuel'):['annual','yearly'].includes(s.period)?t('Annual','Annuel'):s.plan==='trial'?t('Trial','Essai'): '—';
+  $('currentEnd').textContent=s.end?new Intl.DateTimeFormat(lang==='fr'?'fr-FR':'en-GB',{dateStyle:'long'}).format(new Date(s.end)):'—';
+  $('currentRenewal').textContent=s.renewal===true?t('Enabled','Activé'):s.renewal===false?t('No','Non'):s.plan==='free'?'—':t('Not confirmed','Non confirmé');
+  let note;
+  if(s.state==='loading'||s.state==='idle')note=t('Checking your Kaarox membership securely…','Vérification sécurisée de votre abonnement Kaarox…');
+  else if(s.canPurchase)note=t('You can select a plan for a Sandbox test. No real membership will be activated.','Vous pouvez choisir une offre pour un test Sandbox. Aucun abonnement réel ne sera activé.');
+  else if(s.state==='active')note=s.provider==='apple'||s.provider==='google'?t('You already have an active subscription. Manage it with your original payment provider. New checkout is disabled.','Vous avez déjà un abonnement actif. Gérez-le auprès du fournisseur d’origine. Tout nouveau paiement est désactivé.'):t('You already have active access. New checkout is disabled until your account is eligible.','Vous disposez déjà d’un accès actif. Tout nouveau paiement est désactivé tant que votre compte n’est pas éligible.');
+  else if(s.state==='ended')note=t('Your previous access has ended. Checkout remains disabled until subscription reconciliation is complete. Refresh to check again.','Votre accès précédent est terminé. Le paiement reste désactivé jusqu’à la fin de la vérification. Actualisez pour réessayer.');
+  else note=t('Your subscription could not be confirmed as eligible for checkout. Refresh or contact Kaarox support.','Votre abonnement ne peut pas être confirmé comme éligible au paiement. Actualisez ou contactez le support Kaarox.');
+  $('subscriptionNotice').textContent=note;
+  $('refreshSubscription').disabled=busy||subscriptionPhase==='loading';
+}
+$('refreshSubscription').onclick=()=>{if(!busy)void refreshSubscription();};
 let statusMessage=['Checkout is not configured yet.','Le paiement n’est pas encore configuré.'];
 const params=new URL(location.href).searchParams;
 for(const [name, allowed] of [['plan',Object.keys(plans)],['period',['monthly','annual']]]){
@@ -48,23 +91,44 @@ function render(){
     $(id+'Price').textContent=money(p[period]);$(id+'Period').textContent=annual?t(' / year',' / an'):t(' / 30 days',' / 30 jours');
     $(id+'Saving').hidden=!annual;$(id+'Saving').textContent=t(`Save ${p.discount}%`,`Économisez ${p.discount} %`);
   }
+  renderSubscription(user);
+  const membership=currentSubscription();
+  for(const id of Object.keys(plans)){
+    const marker=$(id+'Current'), isCurrent=!!user&&membership.state==='active'&&membership.plan===id;
+    marker.hidden=!isCurrent;marker.textContent=t('Current plan','Offre actuelle');marker.closest('.plan').dataset.current=String(isCurrent);
+  }
   $('billingSummary').textContent=t(`Selected: ${plan} · ${money(plans[plan][period])} USD · ${annual?'365 days':'30 days'}`,`Sélection : ${plan} · ${money(plans[plan][period])} USD · ${annual?'365 jours':'30 jours'}`);
   $('authChoices').hidden=!!user;$('login').hidden=!!user||phone;$('phoneLogin').hidden=!!user||!phone;$('account').hidden=!user;
   $('accountEmail').textContent=user?.email||user?.phoneNumber||'';
   $('signin').disabled=!authReady||busy;$('phoneSignin').disabled=!authReady||!phoneCall||busy;
   $('phoneNotice').hidden=!!phoneCall;$('signout').disabled=busy;
-  $('pay').disabled=!api||!user||busy||!!savedOrder();$('check').disabled=!api||!user||busy||!savedOrder();$('discard').disabled=!user||busy||!savedOrder();
+  $('pay').disabled=!api||!user||busy||!!savedOrder()||!membership.canPurchase;$('check').disabled=!api||!user||busy||!savedOrder();$('discard').disabled=!user||busy||!savedOrder();
   document.querySelectorAll('input[name=plan],input[name=period],input[name=authMethod]').forEach(el=>el.disabled=busy);
 }
 $('lang').onclick=()=>{lang=lang==='en'?'fr':'en';document.documentElement.lang=lang;$('lang').textContent=lang==='en'?'FR':'EN';document.querySelectorAll('[data-en]').forEach(el=>el.textContent=el.dataset[lang]);$('phoneNumber').placeholder=t('Enter phone number','Saisissez votre numéro');renderCountryCodes();$('status').textContent=t(...statusMessage);render();};
 document.querySelectorAll('input[type=radio]').forEach(el=>el.addEventListener('change',()=>{if(el.name==='authMethod'){$('password').value='';$('phonePassword').value='';}else {const url=new URL(location.href);url.searchParams.set(el.name,selected(el.name));history.replaceState(null,'',url);}render();}));
 $('discard').onclick=()=>{if(!busy&&confirm(t('Forget this local test order? This does not cancel or refund a PayPal payment.','Oublier ce paiement test local ? Cela ne l’annule ni ne le rembourse.'))){clearOrder();setStatus('Local test order cleared.','Paiement test local effacé.');render();}};
-async function run(fn){if(busy)return;busy=true;render();try{await fn();}catch(e){console.warn('Kaarox checkout request failed:',e.code||'unknown');setStatus('Request unsuccessful. Check your details or contact Kaarox support.','La demande a échoué. Vérifiez vos informations ou contactez le support Kaarox.');}finally{busy=false;render();}}
+async function run(fn){if(busy)return;busy=true;render();try{await fn();}catch(e){console.warn('Kaarox checkout request failed:',e.code||'unknown');setStatus('Request unsuccessful. Check your details or contact Kaarox support.','La demande a échoué. Vérifiez vos informations ou contactez le support Kaarox.');}finally{busy=false;render();maybeAutoCheckReturn();}}
 $('login').onsubmit=e=>{e.preventDefault();if(!authReady||auth.currentUser)return;run(async()=>{try{await sdk.signInWithEmailAndPassword(auth,$('email').value.trim(),$('password').value);setStatus('Signed in.','Connexion réussie.');}finally{$('password').value='';}});};
 $('phoneLogin').onsubmit=e=>{e.preventDefault();if(!phoneCall||!authReady||auth.currentUser)return;run(async()=>{const phoneNumber=internationalPhone($('countryCode').value,$('phoneNumber').value);try{if(!phoneNumber){setStatus('Enter a valid phone number matching the selected country code.','Saisissez un numéro valide correspondant à l’indicatif sélectionné.');return;}const {data}=await phoneCall({phoneNumber,mode:'passwordLogin',password:$('phonePassword').value});if(typeof data?.customToken!=='string')throw Error('Invalid response');await sdk.signInWithCustomToken(auth,data.customToken);setStatus('Signed in.','Connexion réussie.');}finally{$('phonePassword').value='';}});};
-$('signout').onclick=()=>run(async()=>{await sdk.signOut(auth);const u=new URL(location.href);for(const p of ['order','token','PayerID','paypalReturn','paypalCancel'])u.searchParams.delete(p);history.replaceState(null,'',u);setStatus('Signed out.','Déconnexion réussie.');});
-$('pay').onclick=()=>{if(!api||!auth?.currentUser||savedOrder())return;run(async()=>{const plan=selected('plan'),period=selected('period');const requestKey=orderKey()+':request:'+plan+':'+period;let checkoutId=sessionStorage.getItem(requestKey);if(!checkoutId){checkoutId=crypto.randomUUID();sessionStorage.setItem(requestKey,checkoutId);}const {data}=await api.start({plan,period,checkoutId,returnOrigin:location.origin});if(typeof data?.orderId!=='string')throw Error('Invalid order');localStorage.setItem(orderKey(),data.orderId);sessionStorage.removeItem(requestKey);if(data.redirectUrl){const url=new URL(data.redirectUrl);if(url.protocol!=='https:'||!['www.sandbox.paypal.com','sandbox.paypal.com'].includes(url.hostname))throw Error('Invalid redirect');location.assign(url.href);}else setStatus('Existing payment found. Check its status.','Un paiement existe déjà. Vérifiez son statut.');});};
-$('check').onclick=()=>{if(!api||!auth?.currentUser||!savedOrder())return;run(async()=>{const {data}=await api.check({orderId:savedOrder()});if(data.status==='sandbox_paid'){clearOrder();setStatus('Sandbox payment verified. No real subscription activated.','Paiement test vérifié. Aucun abonnement réel activé.');}else if(data.status==='failed'){clearOrder();setStatus('Payment failed.','Paiement échoué.');}else setStatus('Payment is pending. Check again later.','Paiement en attente. Vérifiez à nouveau.');});};
+$('signout').onclick=()=>run(async()=>{await sdk.signOut(auth);++subscriptionRequest;subscriptionData=null;subscriptionUid=null;subscriptionPhase='idle';const u=new URL(location.href);for(const p of ['order','token','PayerID','paypalReturn','paypalCancel'])u.searchParams.delete(p);history.replaceState(null,'',u);setStatus('Signed out.','Déconnexion réussie.');});
+$('pay').onclick=()=>{if(!api||!auth?.currentUser||savedOrder()||!currentSubscription().canPurchase)return;run(async()=>{const user=auth.currentUser;const plan=selected('plan'),period=selected('period');if(!await refreshSubscription(user)||auth.currentUser?.uid!==user.uid){setStatus('Subscription is not eligible for a new checkout.','Votre abonnement ne permet pas un nouveau paiement.');return;}const key=orderKey();if(savedOrder())return;const requestKey=key+':request:'+plan+':'+period;let checkoutId=sessionStorage.getItem(requestKey);if(!checkoutId){checkoutId=crypto.randomUUID();sessionStorage.setItem(requestKey,checkoutId);}const {data}=await api.start({plan,period,checkoutId,returnOrigin:location.origin});if(typeof data?.orderId!=='string')throw Error('Invalid order');localStorage.setItem(key,data.orderId);sessionStorage.removeItem(requestKey);if(auth.currentUser?.uid!==user.uid)return;if(data.redirectUrl){const url=new URL(data.redirectUrl);if(url.protocol!=='https:'||!['www.sandbox.paypal.com','sandbox.paypal.com'].includes(url.hostname))throw Error('Invalid redirect');location.assign(url.href);}else setStatus('Existing payment found. Check its status.','Un paiement existe déjà. Vérifiez son statut.');});};
+$('check').onclick=()=>{if(!api||!auth?.currentUser||!savedOrder())return;run(async()=>{const uid=auth.currentUser.uid;const {data}=await api.check({orderId:savedOrder()});if(auth.currentUser?.uid!==uid)return;if(data.status==='sandbox_paid'){clearOrder();setStatus('Sandbox payment verified. No real subscription activated.','Paiement test vérifié. Aucun abonnement réel activé.');}else if(data.status==='failed'){clearOrder();setStatus('Payment failed.','Paiement échoué.');}else setStatus('Payment is pending. Check again later.','Paiement en attente. Vérifiez à nouveau.');});};
+function maybeAutoCheckReturn(){
+  if(autoCheckedReturn||busy||!authReady||!auth?.currentUser||!api)return;
+  const query=new URL(location.href).searchParams;
+  const returned=query.get('token');
+  if(query.get('paypalReturn')!=='1'||!returned||!/^[A-Z0-9]{10,32}$/.test(returned))return;
+  const key=orderKey(), stored=key&&localStorage.getItem(key);
+  if(stored&&stored!==returned){
+    autoCheckedReturn=true;
+    setStatus('Different saved order. Check the existing payment first.','Un autre paiement est enregistré. Vérifiez-le d’abord.');
+    return;
+  }
+  autoCheckedReturn=true;
+  setStatus('Verifying your PayPal test payment…','Vérification de votre paiement test PayPal…');
+  $('check').click();
+}
 renderCountryCodes();
 render();
 // Public preview by default. Never call the legacy monthly-only checkout from this page.
@@ -88,7 +152,11 @@ async function initializeBackend(){
     auth=sdk.getAuth(app);
     if(config.webPhoneAuthEnabled===true && appCheckReady){const phoneFunctions=functionsSdk.getFunctions(app,'europe-west1');phoneCall=functionsSdk.httpsCallable(phoneFunctions,'phone_requestOtp');}
     if(config.paypalSandboxEnabled===true && appCheckReady){const functions=functionsSdk.getFunctions(app,'europe-west1');api={start:functionsSdk.httpsCallable(functions,'createPayPalSandboxOrder'),check:functionsSdk.httpsCallable(functions,'capturePayPalSandboxOrder')};}
-    sdk.onAuthStateChanged(auth,()=>{authReady=true;render();});setStatus('TEST MODE — no real subscription or payment.','MODE TEST — aucun abonnement ni paiement réel.');
+    try {firestoreSdk=await import(base+'firebase-firestore.js');firestore=firestoreSdk.getFirestore(app);}catch(e){console.warn('Subscription service unavailable:',e.code||'unknown');}
+    sdk.onAuthStateChanged(auth,user=>{authReady=true;void refreshSubscription(user);maybeAutoCheckReturn();});
+    // Recheck on return to the tab and periodically; no cached grants are used.
+    window.addEventListener('focus',()=>{if(auth?.currentUser&&!busy&&subscriptionPhase!=='loading')void refreshSubscription();});
+    setInterval(()=>{if(auth?.currentUser&&!busy&&subscriptionPhase!=='loading'&&document.visibilityState==='visible')void refreshSubscription();},60000);setStatus('TEST MODE — no real subscription or payment.','MODE TEST — aucun abonnement ni paiement réel.');
   }catch(e){console.warn('Kaarox setup failed:',e.code||'unknown');setStatus('Checkout setup error.','Erreur de configuration du paiement.');}
 }
 

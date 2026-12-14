@@ -47,14 +47,14 @@ export function SubscriptionsSection() {
             <p className="text-sm font-semibold text-foreground">Planned website payment methods</p>
             <div className="mt-5 flex flex-wrap items-center justify-center gap-3">{['M-Pesa', 'Orange Money', 'Airtel Money', 'Visa', 'Mastercard', 'PayPal'].map(method => <span key={method} className="rounded-full border border-border bg-background/60 px-4 py-2 text-sm text-muted-foreground">{method}</span>)}</div>
             <p className="mx-auto mt-7 max-w-[65ch] text-sm leading-relaxed text-muted-foreground">Prices in USD. One payment for {annual ? '365 days' : '30 days'}. No automatic renewal on website purchases.</p>
-            <p className="mt-3 text-sm text-muted-foreground">Website payments are not yet available.</p>
+            <p className="mt-3 text-sm text-muted-foreground">Live website payments are not yet available. PayPal is currently in test mode.</p>
           </div>
         </Reveal>
         <Reveal delay={380}>
           <div className="mt-12 rounded-2xl border border-border bg-background/50 px-6 py-7 text-center">
             <h3 className="text-lg font-semibold text-foreground">Already have a Kaarox account?</h3>
-            <p className="mx-auto mt-3 max-w-[60ch] text-sm leading-relaxed text-muted-foreground">Sign in with the email or phone number associated with your existing Kaarox account when web authentication becomes available.</p>
-            <a href={`${import.meta.env.BASE_URL}subscribe.html?period=${period}`} className="mt-5 inline-flex font-semibold text-primary transition-opacity hover:opacity-80">View subscription checkout <span aria-hidden="true" className="ml-2">→</span></a>
+            <p className="mx-auto mt-3 max-w-[60ch] text-sm leading-relaxed text-muted-foreground">Sign in with your existing Kaarox account to check your current membership, billing period and payment provider. You do not need to purchase a second subscription.</p>
+            <a href={`${import.meta.env.BASE_URL}subscribe.html?period=${period}`} className="mt-5 inline-flex font-semibold text-primary transition-opacity hover:opacity-80">Check my subscription <span aria-hidden="true" className="ml-2">→</span></a>
           </div>
         </Reveal>
       </div>
