@@ -47,4 +47,26 @@ records.one={...records.one,sharingCleanupComplete:false};await switchTo('one');
 readError=true;await run('refreshSubscription()');assert.equal(get('currentState').textContent,'Unavailable');assert.equal(get('pay').disabled,true);
 readError=false;delete records.one;await run('refreshSubscription()');assert.equal(get('currentState').textContent,'Not confirmed');assert.equal(get('pay').disabled,true);
 await switchTo(null);assert.equal(get('currentSubscription').hidden,true);assert.equal(get('pay').disabled,true);assert(reads.every(r=>r.c==='SubscriptionEntitlements'));
+// Payment feedback must be visible, translated, account-scoped and verified.
+records.one=free;await switchTo('one');
+const key='kaaroxPayPalSandboxOrder:mock:one',orderId='ORDER12345678';
+const flush=()=>new Promise(r=>setImmediate(r));
+let resultData={status:'pending',orderId,plan:'standard',period:'annual',currency:'USD',value:'171.00'};
+let failCheck=false,resolveCheck=null;
+context.apiMock.check=async data=>{calls.push(['check',data]);if(failCheck)throw Error('mock failure');if(resolveCheck)return new Promise(r=>{resolveCheck=r;});return {data:resultData};};
+localStorage.setItem(key,orderId);run('render()');get('check').onclick();await flush();
+assert.equal(get('paymentResult').hidden,false);assert.equal(get('paymentResult').dataset.state,'pending');assert.equal(get('paymentResultOrder').textContent,orderId);assert.equal(get('paymentResultPlan').textContent,'Standard · Annual');assert.match(get('paymentResultAmount').textContent,/171/);assert.equal(get('paymentResultCheck').hidden,false);assert.equal(get('pay').disabled,true);assert.equal(localStorage.getItem(key),orderId);
+run("lang='fr';render()");assert.equal(get('paymentResultTitle').textContent,'Paiement en attente');run("lang='en';render()");
+failCheck=true;get('paymentResultCheck').onclick();await flush();assert.equal(get('paymentResult').dataset.state,'unverified');assert.equal(localStorage.getItem(key),orderId);assert.equal(get('pay').disabled,true);
+failCheck=false;resultData={...resultData,status:'sandbox_paid'};get('paymentResultCheck').onclick();await flush();assert.equal(get('paymentResult').dataset.state,'success');assert.match(get('paymentResultText').textContent,/no real Kaarox membership/);assert.equal(get('paymentResultHome').hidden,false);assert.equal(localStorage.getItem(key),null);assert.equal(get('paymentResultCheck').hidden,true);
+await switchTo('two');assert.equal(get('paymentResult').hidden,true);await switchTo('one');
+resultData={status:'failed',orderId};localStorage.setItem(key,orderId);run('render()');get('check').onclick();await flush();assert.equal(get('paymentResult').dataset.state,'failed');assert.equal(get('paymentResultPlan').hidden,true);assert.equal(localStorage.getItem(key),null);
+// A cancel redirect is not evidence of a failed/refunded capture and never auto-captures.
+context.location.href='https://kaarox.test/subscribe.html?paypalCancel=1';localStorage.setItem(key,orderId);const checksBefore=calls.length;run('autoCheckedReturn=false;render();maybeAutoCheckReturn()');assert.equal(get('paymentResult').dataset.state,'cancelled');assert.equal(calls.length,checksBefore);assert.equal(localStorage.getItem(key),orderId);assert.equal(get('pay').disabled,true);
+context.location.href='https://kaarox.test/subscribe.html?paypalReturn=1&token='+orderId;
+resultData={status:'sandbox_paid',orderId};run('autoCheckedReturn=false;render();maybeAutoCheckReturn()');await flush();assert.equal(get('paymentResult').dataset.state,'success');assert(calls.length>checksBefore);
+// Ignore late payment feedback after an account change.
+context.location.href='https://kaarox.test/subscribe.html';localStorage.setItem(key,orderId);resolveCheck=true;run('render()');get('check').onclick();await switchTo('two');resolveCheck({data:{status:'sandbox_paid',orderId}});resolveCheck=null;await flush();assert.equal(get('paymentResult').hidden,true);assert.equal(localStorage.getItem(key),orderId);
+await switchTo(null);assert.equal(get('paymentResult').hidden,true);
+console.log('PASS: verified payment result banner, pending/retry, failed, cancel, return auto-check, translated feedback and account switch isolation.');
 console.log('PASS: mocked checkout UI, language, current plan, existing payment check, account switch race, free access, pre-check, failed/missing reads sign-out, Apple/Google management links, store-plan lock and eligible expired access.');

@@ -5,6 +5,53 @@ const $ = id => document.getElementById(id);
 const plans = Object.freeze({basic:{monthly:9,annual:81,discount:25},standard:{monthly:19,annual:171,discount:25},premium:{monthly:39,annual:257.40,discount:45}});
 let lang='en', auth, sdk, api, phoneCall, busy=false, authReady=false;
 let autoCheckedReturn=false;
+let paymentFeedback=null;
+// Results are scoped to the signed-in account and never inferred from redirect flags.
+function setPaymentFeedback(state,uid=null,details=null){
+  if(uid && auth?.currentUser?.uid!==uid)return;
+  paymentFeedback={state,uid,details};renderPaymentFeedback();
+  if(state!=='verifying')$('paymentResult').focus?.();
+}
+function renderPaymentFeedback(){
+  const uid=auth?.currentUser?.uid||null;
+  if(paymentFeedback?.uid && paymentFeedback.uid!==uid)paymentFeedback=null;
+  const result=paymentFeedback;
+  $('paymentResult').hidden=!result;
+  if(!result)return;
+  const messages={
+    signin:[t('Sign in to verify your payment','Connectez-vous pour vérifier votre paiement'),t('You returned from PayPal. Sign in to the same Kaarox account to verify the result.','Vous êtes revenu de PayPal. Connectez-vous au même compte Kaarox pour vérifier le résultat.')],
+    verifying:[t('Verifying your payment…','Vérification de votre paiement…'),t('Please keep this page open while Kaarox checks your PayPal test payment.','Gardez cette page ouverte pendant la vérification de votre paiement test PayPal.')],
+    success:[t('Test payment successful!','Paiement test réussi !'),t('Your PayPal test payment has been confirmed. Thank you! No real money was charged and no real Kaarox membership was activated.','Votre paiement test PayPal a été confirmé. Merci ! Aucun montant réel n’a été débité et aucun abonnement Kaarox réel n’a été activé.')],
+    pending:[t('Payment pending','Paiement en attente'),t('PayPal has not confirmed completion. Do not start another payment. Use the existing payment check to continue.','PayPal n’a pas confirmé la finalisation. Ne lancez pas un autre paiement. Vérifiez le paiement existant pour continuer.')],
+    failed:[t('Payment unsuccessful','Paiement non abouti'),t('This test payment is not confirmed as successful. No membership was activated. Check your PayPal account before trying again.','Ce paiement test n’est pas confirmé comme réussi. Aucun abonnement n’a été activé. Vérifiez votre compte PayPal avant de réessayer.')],
+    cancelled:[t('Checkout cancelled','Paiement interrompu'),t('You left the PayPal checkout. This does not confirm that a payment was cancelled or refunded. Check any existing payment before starting another.','Vous avez quitté le paiement PayPal. Cela ne confirme ni l’annulation ni le remboursement d’un paiement. Vérifiez tout paiement existant avant d’en lancer un autre.')],
+    unverified:[t('Payment could not be verified','Paiement non vérifié'),t('We could not confirm the result. Do not pay again yet. Check your existing payment or contact Kaarox support.','Nous n’avons pas pu confirmer le résultat. Ne payez pas à nouveau. Vérifiez votre paiement existant ou contactez le support Kaarox.')]
+  };
+  const [title,body]=messages[result.state];
+  $('paymentResult').dataset.state=result.state;$('paymentResultTitle').textContent=title;$('paymentResultText').textContent=body;
+  const d=result.details;const hasOrder=!!d?.orderId;
+  $('paymentResultDetails').hidden=!hasOrder;$('paymentResultOrder').textContent=hasOrder?d.orderId:'';
+  const hasPlan=!!d?.plan,hasAmount=!!d?.amount;
+  $('paymentResultPlanLabel').hidden=$('paymentResultPlan').hidden=!hasPlan;
+  $('paymentResultAmountLabel').hidden=$('paymentResultAmount').hidden=!hasAmount;
+  $('paymentResultPlan').textContent=hasPlan?`${d.plan[0].toUpperCase()+d.plan.slice(1)} · ${d.period==='annual'?t('Annual','Annuel'):t('Monthly','Mensuel')}`:'';
+  $('paymentResultAmount').textContent=hasAmount?`${money(Number(d.amount))} USD`:'';
+  $('paymentResultCheck').hidden=!uid||!api||!savedOrder()||!['pending','cancelled','unverified'].includes(result.state);
+  $('paymentResultCheck').disabled=busy;
+  $('paymentResultHome').hidden=result.state!=='success';
+  $('paymentResultDismiss').hidden=['verifying','signin','pending','unverified'].includes(result.state);
+}
+function verifiedDetails(data,id){
+  // Only display amounts and plans returned by the authenticated backend.
+  const result={orderId:id};
+  if(data?.orderId===id && Object.hasOwn(plans,data.plan) && ['monthly','annual'].includes(data.period)){
+    result.plan=data.plan;result.period=data.period;
+    if(data.currency==='USD' && typeof data.value==='string' && /^\d+\.\d{2}$/.test(data.value))result.amount=data.value;
+  }
+  return result;
+}
+$('paymentResultCheck').onclick=()=>{if(!$('paymentResultCheck').disabled&&!$('paymentResultCheck').hidden)$('check').onclick();};
+$('paymentResultDismiss').onclick=()=>{paymentFeedback=null;renderPaymentFeedback();};
 let firestoreSdk, firestore, subscriptionData=null, subscriptionUid=null, subscriptionPhase='idle', subscriptionRequest=0;
 const currentSubscription=()=>subscriptionPhase==='ready' && subscriptionUid===auth?.currentUser?.uid ? classifySubscription(subscriptionData,subscriptionUid) : {state:subscriptionPhase,canPurchase:false};
 async function refreshSubscription(user=auth?.currentUser){
@@ -123,31 +170,51 @@ function render(){
   $('signin').disabled=!authReady||busy;$('phoneSignin').disabled=!authReady||!phoneCall||busy;
   $('phoneNotice').hidden=!!phoneCall;$('signout').disabled=busy;
   $('pay').disabled=!api||!user||busy||!!savedOrder()||!membership.canPurchase;$('check').disabled=!api||!user||busy||!savedOrder();$('discard').disabled=!user||busy||!savedOrder();
+  renderPaymentFeedback();
   document.querySelectorAll('input[name=plan],input[name=period],input[name=authMethod]').forEach(el=>el.disabled=busy||(!!user&&storeManaged(membership)&&el.name!=='authMethod'));
 }
 $('lang').onclick=()=>{lang=lang==='en'?'fr':'en';document.documentElement.lang=lang;$('lang').textContent=lang==='en'?'FR':'EN';document.querySelectorAll('[data-en]').forEach(el=>el.textContent=el.dataset[lang]);$('phoneNumber').placeholder=t('Enter phone number','Saisissez votre numéro');renderCountryCodes();$('status').textContent=t(...statusMessage);render();};
 document.querySelectorAll('input[type=radio]').forEach(el=>el.addEventListener('change',()=>{if(el.name==='authMethod'){$('password').value='';$('phonePassword').value='';}else {const url=new URL(location.href);url.searchParams.set(el.name,selected(el.name));history.replaceState(null,'',url);}render();}));
-$('discard').onclick=()=>{if(!busy&&confirm(t('Forget this local test order? This does not cancel or refund a PayPal payment.','Oublier ce paiement test local ? Cela ne l’annule ni ne le rembourse.'))){clearOrder();setStatus('Local test order cleared.','Paiement test local effacé.');render();}};
+$('discard').onclick=()=>{if(!busy&&confirm(t('Forget this local test order? This does not cancel or refund a PayPal payment.','Oublier ce paiement test local ? Cela ne l’annule ni ne le rembourse.'))){clearOrder();paymentFeedback=null;setStatus('Local test order cleared.','Paiement test local effacé.');render();}};
 async function run(fn){if(busy)return;busy=true;render();try{await fn();}catch(e){console.warn('Kaarox checkout request failed:',e.code||'unknown');setStatus('Request unsuccessful. Check your details or contact Kaarox support.','La demande a échoué. Vérifiez vos informations ou contactez le support Kaarox.');}finally{busy=false;render();maybeAutoCheckReturn();}}
 $('login').onsubmit=e=>{e.preventDefault();if(!authReady||auth.currentUser)return;run(async()=>{try{await sdk.signInWithEmailAndPassword(auth,$('email').value.trim(),$('password').value);setStatus('Signed in.','Connexion réussie.');}finally{$('password').value='';}});};
 $('phoneLogin').onsubmit=e=>{e.preventDefault();if(!phoneCall||!authReady||auth.currentUser)return;run(async()=>{const phoneNumber=internationalPhone($('countryCode').value,$('phoneNumber').value);try{if(!phoneNumber){setStatus('Enter a valid phone number matching the selected country code.','Saisissez un numéro valide correspondant à l’indicatif sélectionné.');return;}const {data}=await phoneCall({phoneNumber,mode:'passwordLogin',password:$('phonePassword').value});if(typeof data?.customToken!=='string')throw Error('Invalid response');await sdk.signInWithCustomToken(auth,data.customToken);setStatus('Signed in.','Connexion réussie.');}finally{$('phonePassword').value='';}});};
 $('signout').onclick=()=>run(async()=>{await sdk.signOut(auth);++subscriptionRequest;subscriptionData=null;subscriptionUid=null;subscriptionPhase='idle';const u=new URL(location.href);for(const p of ['order','token','PayerID','paypalReturn','paypalCancel'])u.searchParams.delete(p);history.replaceState(null,'',u);setStatus('Signed out.','Déconnexion réussie.');});
-$('pay').onclick=()=>{if(!api||!auth?.currentUser||savedOrder()||!currentSubscription().canPurchase)return;run(async()=>{const user=auth.currentUser;const plan=selected('plan'),period=selected('period');if(!await refreshSubscription(user)||auth.currentUser?.uid!==user.uid){setStatus('Subscription is not eligible for a new checkout.','Votre abonnement ne permet pas un nouveau paiement.');return;}const key=orderKey();if(savedOrder())return;const requestKey=key+':request:'+plan+':'+period;let checkoutId=sessionStorage.getItem(requestKey);if(!checkoutId){checkoutId=crypto.randomUUID();sessionStorage.setItem(requestKey,checkoutId);}const {data}=await api.start({plan,period,checkoutId,returnOrigin:location.origin});if(typeof data?.orderId!=='string')throw Error('Invalid order');localStorage.setItem(key,data.orderId);sessionStorage.removeItem(requestKey);if(auth.currentUser?.uid!==user.uid)return;if(data.redirectUrl){const url=new URL(data.redirectUrl);if(url.protocol!=='https:'||!['www.sandbox.paypal.com','sandbox.paypal.com'].includes(url.hostname))throw Error('Invalid redirect');location.assign(url.href);}else setStatus('Existing payment found. Check its status.','Un paiement existe déjà. Vérifiez son statut.');});};
-$('check').onclick=()=>{if(!api||!auth?.currentUser||!savedOrder())return;run(async()=>{const uid=auth.currentUser.uid;const {data}=await api.check({orderId:savedOrder()});if(auth.currentUser?.uid!==uid)return;if(data.status==='sandbox_paid'){clearOrder();setStatus('Sandbox payment verified. No real subscription activated.','Paiement test vérifié. Aucun abonnement réel activé.');}else if(data.status==='failed'){clearOrder();setStatus('Payment failed.','Paiement échoué.');}else setStatus('Payment is pending. Check again later.','Paiement en attente. Vérifiez à nouveau.');});};
+$('pay').onclick=()=>{if(!api||!auth?.currentUser||savedOrder()||!currentSubscription().canPurchase)return;run(async()=>{const user=auth.currentUser;const plan=selected('plan'),period=selected('period');if(!await refreshSubscription(user)||auth.currentUser?.uid!==user.uid){setStatus('Subscription is not eligible for a new checkout.','Votre abonnement ne permet pas un nouveau paiement.');return;}const key=orderKey();if(savedOrder())return;paymentFeedback=null;renderPaymentFeedback();const requestKey=key+':request:'+plan+':'+period;let checkoutId=sessionStorage.getItem(requestKey);if(!checkoutId){checkoutId=crypto.randomUUID();sessionStorage.setItem(requestKey,checkoutId);}const {data}=await api.start({plan,period,checkoutId,returnOrigin:location.origin});if(typeof data?.orderId!=='string')throw Error('Invalid order');localStorage.setItem(key,data.orderId);sessionStorage.removeItem(requestKey);if(auth.currentUser?.uid!==user.uid)return;if(data.redirectUrl){const url=new URL(data.redirectUrl);if(url.protocol!=='https:'||!['www.sandbox.paypal.com','sandbox.paypal.com'].includes(url.hostname))throw Error('Invalid redirect');location.assign(url.href);}else setStatus('Existing payment found. Check its status.','Un paiement existe déjà. Vérifiez son statut.');});};
+$('check').onclick=()=>{if(!api||!auth?.currentUser||!savedOrder()||busy)return;run(async()=>{
+  const uid=auth.currentUser.uid,id=savedOrder();setPaymentFeedback('verifying',uid);
+  try{
+    const {data}=await api.check({orderId:id});if(auth.currentUser?.uid!==uid)return;
+    const details=verifiedDetails(data,id);
+    if(data?.status==='sandbox_paid'){
+      clearOrder();setStatus('Sandbox payment verified. No real subscription activated.','Paiement test vérifié. Aucun abonnement réel activé.');setPaymentFeedback('success',uid,details);
+    }else if(data?.status==='failed'){
+      clearOrder();setStatus('Payment failed.','Paiement échoué.');setPaymentFeedback('failed',uid,details);
+    }else if(data?.status==='pending'){
+      setStatus('Payment is pending. Check again later.','Paiement en attente. Vérifiez à nouveau.');setPaymentFeedback('pending',uid,details);
+    }else{
+      setStatus('Payment result not confirmed.','Résultat du paiement non confirmé.');setPaymentFeedback('unverified',uid);
+    }
+  }catch(e){if(auth.currentUser?.uid===uid){setStatus('Payment verification unsuccessful. Check the existing payment.','Vérification du paiement échouée. Vérifiez le paiement existant.');setPaymentFeedback('unverified',uid);}console.warn('Payment verification failed:',e.code||'unknown');}
+});};
 function maybeAutoCheckReturn(){
-  if(autoCheckedReturn||busy||!authReady||!auth?.currentUser||!api)return;
+  if(autoCheckedReturn||busy||!authReady)return;
   const query=new URL(location.href).searchParams;
   const returned=query.get('token');
-  if(query.get('paypalReturn')!=='1'||!returned||!/^[A-Z0-9]{10,32}$/.test(returned))return;
+  const cancelled=query.get('paypalCancel')==='1';
+  const returning=query.get('paypalReturn')==='1';
+  if(!cancelled&&!returning)return;
+  if(!auth?.currentUser){setPaymentFeedback('signin');return;}
+  const uid=auth.currentUser.uid;
+  if(cancelled){autoCheckedReturn=true;setPaymentFeedback('cancelled',uid);return;}
+  if(!api||!returned||!/^[A-Z0-9]{10,32}$/.test(returned)){autoCheckedReturn=true;setPaymentFeedback('unverified',uid);return;}
   const key=orderKey(), stored=key&&localStorage.getItem(key);
-  if(stored&&stored!==returned){
-    autoCheckedReturn=true;
-    setStatus('Different saved order. Check the existing payment first.','Un autre paiement est enregistré. Vérifiez-le d’abord.');
-    return;
-  }
+  if(stored&&stored!==returned){autoCheckedReturn=true;setStatus('Different saved order. Check the existing payment first.','Un autre paiement est enregistré. Vérifiez-le d’abord.');setPaymentFeedback('unverified',uid);return;}
+  // Preserve the pending order locally even if the URL is later cleared.
+  if(key&&!stored)localStorage.setItem(key,returned);
   autoCheckedReturn=true;
   setStatus('Verifying your PayPal test payment…','Vérification de votre paiement test PayPal…');
-  $('check').click();
+  $('check').onclick();
 }
 renderCountryCodes();
 render();
