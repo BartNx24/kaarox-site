@@ -52,26 +52,51 @@ function verifiedDetails(data,id){
 }
 $('paymentResultCheck').onclick=()=>{if(!$('paymentResultCheck').disabled&&!$('paymentResultCheck').hidden)$('check').onclick();};
 $('paymentResultDismiss').onclick=()=>{paymentFeedback=null;renderPaymentFeedback();};
-let firestoreSdk, firestore, subscriptionData=null, subscriptionUid=null, subscriptionPhase='idle', subscriptionRequest=0;
+let firestoreSdk, firestore, subscriptionData=null, subscriptionUid=null, subscriptionPhase='idle', subscriptionRequest=0, subscriptionRefreshing=false;
+const SUBSCRIPTION_READ_TIMEOUT_MS=12000;
 const currentSubscription=()=>subscriptionPhase==='ready' && subscriptionUid===auth?.currentUser?.uid ? classifySubscription(subscriptionData,subscriptionUid) : {state:subscriptionPhase,canPurchase:false};
-async function refreshSubscription(user=auth?.currentUser){
+// A timed-out read must never authorize payment, even if it resolves later.
+function readWithDeadline(promise,ms){
+  let timer;
+  return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Subscription check timed out')),ms);})]).finally(()=>clearTimeout(timer));
+}
+async function refreshSubscription(user=auth?.currentUser,{background=false}={}){
+  if(background && (busy||subscriptionRefreshing||!user))return false;
   const request=++subscriptionRequest;
-  subscriptionData=null;subscriptionUid=user?.uid||null;subscriptionPhase=user?'loading':'idle';render();
+  const sameAccount=!!user && subscriptionUid===user.uid;
+  // Retain the verified display during a refresh of the same account. Never
+  // retain another account's record. A checkout still performs its own read.
+  if(!sameAccount || !['ready','error'].includes(subscriptionPhase)){
+    subscriptionData=null;subscriptionPhase=user?'loading':'idle';
+  }
+  subscriptionUid=user?.uid||null;subscriptionRefreshing=!!user;render();
   if(!user)return false;
   try {
     if(!firestore || !firestoreSdk)throw Error('Firestore unavailable');
-    const snap=await firestoreSdk.getDocFromServer(firestoreSdk.doc(firestore,'SubscriptionEntitlements',user.uid));
+    const snap=await readWithDeadline(firestoreSdk.getDocFromServer(firestoreSdk.doc(firestore,'SubscriptionEntitlements',user.uid)),SUBSCRIPTION_READ_TIMEOUT_MS);
     if(request!==subscriptionRequest || auth?.currentUser?.uid!==user.uid)return false;
     subscriptionData=snap.exists()?snap.data():null;subscriptionPhase='ready';
   } catch(e) {
     if(request!==subscriptionRequest || auth?.currentUser?.uid!==user.uid)return false;
+    // Preserve the last displayed store-management information, but never
+    // permit a new checkout on a failed or timed-out read.
     subscriptionPhase='error';console.warn('Subscription lookup failed:',e.code||'unknown');
+  } finally {
+    if(request===subscriptionRequest && auth?.currentUser?.uid===user.uid){subscriptionRefreshing=false;render();}
   }
-  render();return currentSubscription().canPurchase===true;
+  return request===subscriptionRequest && auth?.currentUser?.uid===user.uid && currentSubscription().canPurchase===true;
+}
+// A failed refresh may still show the last known plan for the same account,
+// clearly labelled unavailable. Its eligibility is always false.
+function displayedSubscription(){
+  if(subscriptionPhase==='error' && subscriptionUid===auth?.currentUser?.uid && subscriptionData){
+    return {...classifySubscription(subscriptionData,subscriptionUid),state:'error',canPurchase:false};
+  }
+  return currentSubscription();
 }
 // Keep store-managed subscriptions on their original payment provider.
 function storeManaged(s){
-  return ['basic','standard','premium'].includes(s.plan) && ['apple','google'].includes(s.provider) && !s.canPurchase && ['active','pending','review','ended'].includes(s.state);
+  return ['basic','standard','premium'].includes(s.plan) && ['apple','google'].includes(s.provider) && !s.canPurchase && ['active','pending','review','ended','error'].includes(s.state);
 }
 function renderStoreManagement(user,s){
   const locked=!!user && storeManaged(s);
@@ -88,7 +113,7 @@ function renderStoreManagement(user,s){
 }
 function renderSubscription(user){
   $('currentSubscription').hidden=!user;
-  const s=currentSubscription();
+  const s=displayedSubscription();
   renderStoreManagement(user,s);
   if(!user)return;
   const planNames={free:t('Free','Gratuit'),trial:t('Trial','Essai'),basic:'Basic',standard:'Standard',premium:'Premium'};
@@ -109,10 +134,11 @@ function renderSubscription(user){
   else if(s.state==='active')note=s.provider==='apple'||s.provider==='google'?t('You already have an active subscription. Manage it with your original payment provider. New checkout is disabled.','Vous avez déjà un abonnement actif. Gérez-le auprès du fournisseur d’origine. Tout nouveau paiement est désactivé.'):t('You already have active access. New checkout is disabled until your account is eligible.','Vous disposez déjà d’un accès actif. Tout nouveau paiement est désactivé tant que votre compte n’est pas éligible.');
   else if(s.state==='ended')note=t('Your previous access has ended. Checkout remains disabled until subscription reconciliation is complete. Refresh to check again.','Votre accès précédent est terminé. Le paiement reste désactivé jusqu’à la fin de la vérification. Actualisez pour réessayer.');
   else note=t('Your subscription could not be confirmed as eligible for checkout. Refresh or contact Kaarox support.','Votre abonnement ne peut pas être confirmé comme éligible au paiement. Actualisez ou contactez le support Kaarox.');
+  if(subscriptionRefreshing && s.state!=='loading')note+=' '+t('Refreshing in the background…','Actualisation en arrière-plan…');
   $('subscriptionNotice').textContent=note;
-  $('refreshSubscription').disabled=busy||subscriptionPhase==='loading';
+  $('refreshSubscription').disabled=busy||subscriptionRefreshing;
 }
-$('refreshSubscription').onclick=()=>{if(!busy)void refreshSubscription();};
+$('refreshSubscription').onclick=()=>{if(!busy&&!subscriptionRefreshing)void refreshSubscription();};
 let statusMessage=['Checkout is not configured yet.','Le paiement n’est pas encore configuré.'];
 const params=new URL(location.href).searchParams;
 for(const [name, allowed] of [['plan',Object.keys(plans)],['period',['monthly','annual']]]){
@@ -159,7 +185,7 @@ function render(){
     $(id+'Saving').hidden=!annual;$(id+'Saving').textContent=t(`Save ${p.discount}%`,`Économisez ${p.discount} %`);
   }
   renderSubscription(user);
-  const membership=currentSubscription();
+  const membership=displayedSubscription();
   for(const id of Object.keys(plans)){
     const marker=$(id+'Current'), isCurrent=!!user&&membership.state==='active'&&membership.plan===id;
     marker.hidden=!isCurrent;marker.textContent=t('Current plan','Offre actuelle');marker.closest('.plan').dataset.current=String(isCurrent);
@@ -169,7 +195,8 @@ function render(){
   $('accountEmail').textContent=user?.email||user?.phoneNumber||'';
   $('signin').disabled=!authReady||busy;$('phoneSignin').disabled=!authReady||!phoneCall||busy;
   $('phoneNotice').hidden=!!phoneCall;$('signout').disabled=busy;
-  $('pay').disabled=!api||!user||busy||!!savedOrder()||!membership.canPurchase;$('check').disabled=!api||!user||busy||!savedOrder();$('discard').disabled=!user||busy||!savedOrder();
+  $('pay').disabled=!api||!user||busy||!!savedOrder()||!currentSubscription().canPurchase;$('check').disabled=!api||!user||busy||!savedOrder();$('discard').disabled=!user||busy||!savedOrder();
+  $('checkoutAvailability').textContent=busy?t('A request is in progress. Please keep this page open.','Une demande est en cours. Gardez cette page ouverte.'):!authReady?t('Connecting to Kaarox…','Connexion à Kaarox…'):!user?t('Sign in to continue.','Connectez-vous pour continuer.'):savedOrder()?t('Check your existing payment before starting another.','Vérifiez votre paiement existant avant d’en lancer un autre.'):!api?t('PayPal test checkout is unavailable.','Le paiement test PayPal est indisponible.'):subscriptionPhase==='loading'?t('Checking subscription eligibility…','Vérification de votre éligibilité…'):subscriptionPhase==='error'?t('Subscription check unavailable. Refresh your subscription to try again.','Vérification indisponible. Actualisez votre abonnement pour réessayer.'):!currentSubscription().canPurchase?t('New checkout is not available for your current subscription.','Votre abonnement actuel ne permet pas un nouveau paiement.'):t('Ready for a test payment. Eligibility will be verified before checkout.','Prêt pour un paiement test. Votre éligibilité sera vérifiée avant le paiement.');
   renderPaymentFeedback();
   document.querySelectorAll('input[name=plan],input[name=period],input[name=authMethod]').forEach(el=>el.disabled=busy||(!!user&&storeManaged(membership)&&el.name!=='authMethod'));
 }
@@ -179,8 +206,8 @@ $('discard').onclick=()=>{if(!busy&&confirm(t('Forget this local test order? Thi
 async function run(fn){if(busy)return;busy=true;render();try{await fn();}catch(e){console.warn('Kaarox checkout request failed:',e.code||'unknown');setStatus('Request unsuccessful. Check your details or contact Kaarox support.','La demande a échoué. Vérifiez vos informations ou contactez le support Kaarox.');}finally{busy=false;render();maybeAutoCheckReturn();}}
 $('login').onsubmit=e=>{e.preventDefault();if(!authReady||auth.currentUser)return;run(async()=>{try{await sdk.signInWithEmailAndPassword(auth,$('email').value.trim(),$('password').value);setStatus('Signed in.','Connexion réussie.');}finally{$('password').value='';}});};
 $('phoneLogin').onsubmit=e=>{e.preventDefault();if(!phoneCall||!authReady||auth.currentUser)return;run(async()=>{const phoneNumber=internationalPhone($('countryCode').value,$('phoneNumber').value);try{if(!phoneNumber){setStatus('Enter a valid phone number matching the selected country code.','Saisissez un numéro valide correspondant à l’indicatif sélectionné.');return;}const {data}=await phoneCall({phoneNumber,mode:'passwordLogin',password:$('phonePassword').value});if(typeof data?.customToken!=='string')throw Error('Invalid response');await sdk.signInWithCustomToken(auth,data.customToken);setStatus('Signed in.','Connexion réussie.');}finally{$('phonePassword').value='';}});};
-$('signout').onclick=()=>run(async()=>{await sdk.signOut(auth);++subscriptionRequest;subscriptionData=null;subscriptionUid=null;subscriptionPhase='idle';const u=new URL(location.href);for(const p of ['order','token','PayerID','paypalReturn','paypalCancel'])u.searchParams.delete(p);history.replaceState(null,'',u);setStatus('Signed out.','Déconnexion réussie.');});
-$('pay').onclick=()=>{if(!api||!auth?.currentUser||savedOrder()||!currentSubscription().canPurchase)return;run(async()=>{const user=auth.currentUser;const plan=selected('plan'),period=selected('period');if(!await refreshSubscription(user)||auth.currentUser?.uid!==user.uid){setStatus('Subscription is not eligible for a new checkout.','Votre abonnement ne permet pas un nouveau paiement.');return;}const key=orderKey();if(savedOrder())return;paymentFeedback=null;renderPaymentFeedback();const requestKey=key+':request:'+plan+':'+period;let checkoutId=sessionStorage.getItem(requestKey);if(!checkoutId){checkoutId=crypto.randomUUID();sessionStorage.setItem(requestKey,checkoutId);}const {data}=await api.start({plan,period,checkoutId,returnOrigin:location.origin});if(typeof data?.orderId!=='string')throw Error('Invalid order');localStorage.setItem(key,data.orderId);sessionStorage.removeItem(requestKey);if(auth.currentUser?.uid!==user.uid)return;if(data.redirectUrl){const url=new URL(data.redirectUrl);if(url.protocol!=='https:'||!['www.sandbox.paypal.com','sandbox.paypal.com'].includes(url.hostname))throw Error('Invalid redirect');location.assign(url.href);}else setStatus('Existing payment found. Check its status.','Un paiement existe déjà. Vérifiez son statut.');});};
+$('signout').onclick=()=>run(async()=>{await sdk.signOut(auth);++subscriptionRequest;subscriptionData=null;subscriptionUid=null;subscriptionPhase='idle';subscriptionRefreshing=false;const u=new URL(location.href);for(const p of ['order','token','PayerID','paypalReturn','paypalCancel'])u.searchParams.delete(p);history.replaceState(null,'',u);setStatus('Signed out.','Déconnexion réussie.');});
+$('pay').onclick=()=>{if(busy||!api||!auth?.currentUser||savedOrder()||!currentSubscription().canPurchase)return;run(async()=>{const user=auth.currentUser;const plan=selected('plan'),period=selected('period');if(!await refreshSubscription(user)||auth.currentUser?.uid!==user.uid){setStatus('Subscription is not eligible for a new checkout.','Votre abonnement ne permet pas un nouveau paiement.');return;}const key=orderKey();if(savedOrder())return;paymentFeedback=null;renderPaymentFeedback();const requestKey=key+':request:'+plan+':'+period;let checkoutId=sessionStorage.getItem(requestKey);if(!checkoutId){checkoutId=crypto.randomUUID();sessionStorage.setItem(requestKey,checkoutId);}const {data}=await api.start({plan,period,checkoutId,returnOrigin:location.origin});if(typeof data?.orderId!=='string')throw Error('Invalid order');localStorage.setItem(key,data.orderId);sessionStorage.removeItem(requestKey);if(auth.currentUser?.uid!==user.uid)return;if(data.redirectUrl){const url=new URL(data.redirectUrl);if(url.protocol!=='https:'||!['www.sandbox.paypal.com','sandbox.paypal.com'].includes(url.hostname))throw Error('Invalid redirect');location.assign(url.href);}else setStatus('Existing payment found. Check its status.','Un paiement existe déjà. Vérifiez son statut.');});};
 $('check').onclick=()=>{if(!api||!auth?.currentUser||!savedOrder()||busy)return;run(async()=>{
   const uid=auth.currentUser.uid,id=savedOrder();setPaymentFeedback('verifying',uid);
   try{
@@ -242,8 +269,8 @@ async function initializeBackend(){
     try {firestoreSdk=await import(base+'firebase-firestore.js');firestore=firestoreSdk.getFirestore(app);}catch(e){console.warn('Subscription service unavailable:',e.code||'unknown');}
     sdk.onAuthStateChanged(auth,user=>{authReady=true;void refreshSubscription(user);maybeAutoCheckReturn();});
     // Recheck on return to the tab and periodically; no cached grants are used.
-    window.addEventListener('focus',()=>{if(auth?.currentUser&&!busy&&subscriptionPhase!=='loading')void refreshSubscription();});
-    setInterval(()=>{if(auth?.currentUser&&!busy&&subscriptionPhase!=='loading'&&document.visibilityState==='visible')void refreshSubscription();},60000);setStatus('TEST MODE — no real subscription or payment.','MODE TEST — aucun abonnement ni paiement réel.');
+    window.addEventListener('focus',()=>{if(auth?.currentUser)void refreshSubscription(auth.currentUser,{background:true});});
+    setInterval(()=>{if(auth?.currentUser&&document.visibilityState==='visible')void refreshSubscription(auth.currentUser,{background:true});},60000);setStatus('TEST MODE — no real subscription or payment.','MODE TEST — aucun abonnement ni paiement réel.');
   }catch(e){console.warn('Kaarox setup failed:',e.code||'unknown');setStatus('Checkout setup error.','Erreur de configuration du paiement.');}
 }
 

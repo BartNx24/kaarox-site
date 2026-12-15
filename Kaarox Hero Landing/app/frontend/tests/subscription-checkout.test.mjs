@@ -28,7 +28,7 @@ const storage=new Map();const localStorage={getItem:k=>storage.get(k)||null,setI
 let records={},readError=false,override=null;const calls=[];const reads=[];
 const authMock={currentUser:null};
 const fsMock={doc:(db,c,uid)=>({c,uid}),getDocFromServer:async ref=>{reads.push(ref);if(override){const old=override;override=null;return old;}if(readError)throw Error('mock read failure');const d=records[ref.uid];return {exists:()=>!!d,data:()=>d};}};
-const context=vm.createContext({document,localStorage,sessionStorage:localStorage,location:{href:'https://kaarox.test/subscribe.html',origin:'https://kaarox.test'},history:{replaceState(){}},classifySubscription,URL,Intl,console:{warn(){}},authMock,fsMock,apiMock:{start:async data=>{calls.push(['start',data]);return {data:{orderId:'ORDER12345678'}}},check:async data=>{calls.push(['check',data]);return {data:{status:'sandbox_paid'}}}},crypto:{randomUUID:()=> 'test-uuid'},confirm:()=>true});
+const context=vm.createContext({document,localStorage,sessionStorage:localStorage,location:{href:'https://kaarox.test/subscribe.html',origin:'https://kaarox.test'},history:{replaceState(){}},classifySubscription,URL,Intl,setTimeout,clearTimeout,console:{warn(){}},authMock,fsMock,apiMock:{start:async data=>{calls.push(['start',data]);return {data:{orderId:'ORDER12345678'}}},check:async data=>{calls.push(['check',data]);return {data:{status:'sandbox_paid'}}}},crypto:{randomUUID:()=> 'test-uuid'},confirm:()=>true});
 vm.runInContext(js,context);vm.runInContext("auth=authMock; authReady=true; firestoreSdk=fsMock; firestore={}; api=apiMock; config={firebaseConfig:{projectId:'mock'}};",context);
 const get=id=>elements[id];const run=code=>vm.runInContext(code,context);
 const free={uid:'one',ownerUid:'one',plan:'free',isActive:true,subscriptionActive:true};const apple={...free,plan:'standard',billingCycle:'monthly',store:'apple',environment:'production',subscriptionStatus:'active',subscriptionEndDate:Date.now()+86400000,appleAutoRenewStatus:1};const google={...apple,uid:'two',ownerUid:'two',plan:'premium',store:'google',billingCycle:'annual',autoRenewEnabled:false};
@@ -70,3 +70,52 @@ context.location.href='https://kaarox.test/subscribe.html';localStorage.setItem(
 await switchTo(null);assert.equal(get('paymentResult').hidden,true);
 console.log('PASS: verified payment result banner, pending/retry, failed, cancel, return auto-check, translated feedback and account switch isolation.');
 console.log('PASS: mocked checkout UI, language, current plan, existing payment check, account switch race, free access, pre-check, failed/missing reads sign-out, Apple/Google management links, store-plan lock and eligible expired access.');
+
+// A slow background refresh must not make a verified store link disappear.
+localStorage.removeItem(key);
+records.one=apple;await switchTo('one');
+let releaseSlow;override=new Promise(r=>releaseSlow=r);
+const slowStore=run('refreshSubscription(auth.currentUser,{background:true})');
+assert.equal(get('currentPlan').textContent,'Standard');
+assert.equal(get('storeManagement').hidden,false);
+assert.equal(get('manageStoreSubscription').href,'https://apps.apple.com/account/subscriptions');
+assert.equal(get('planOptions').hidden,true);assert.equal(get('pay').disabled,true);
+assert.equal(get('signout').disabled,false);
+const readsBefore=reads.length;await run('refreshSubscription(auth.currentUser,{background:true})');assert.equal(reads.length,readsBefore,'No overlapping background reads');
+releaseSlow({exists:()=>true,data:()=>apple});await slowStore;
+// A Free user can click during background refresh, but a fresh read must
+// still reject a conflicting paid membership before making any payment call.
+records.one=free;await switchTo('one');
+let releaseFree;override=new Promise(r=>releaseFree=r);
+const slowFree=run('refreshSubscription(auth.currentUser,{background:true})');
+assert.equal(get('pay').disabled,false);assert.equal(get('currentPlan').textContent,'Free');
+records.one=apple;const startCount=calls.filter(([op])=>op==='start').length;
+get('pay').onclick();await flush();
+assert.equal(get('pay').disabled,true);assert.equal(get('currentPlan').textContent,'Standard');
+assert.equal(calls.filter(([op])=>op==='start').length,startCount);
+releaseFree({exists:()=>true,data:()=>free});await slowFree;
+assert.equal(get('currentPlan').textContent,'Standard');assert.equal(get('pay').disabled,true);
+// A timed-out read fails closed, releases refresh, and ignores late data.
+// Accelerate only the mock clock, leaving production timeout at 12 seconds.
+context.setTimeout=(fn,ms)=>setTimeout(fn,5);
+let releaseTimeout;override=new Promise(r=>releaseTimeout=r);
+await run('refreshSubscription(auth.currentUser,{background:true})');
+assert.equal(get('currentState').textContent,'Unavailable');
+assert.equal(get('refreshSubscription').disabled,false);
+assert.equal(get('pay').disabled,true);assert.equal(get('storeManagement').hidden,false);
+assert.match(get('checkoutAvailability').textContent,/unavailable/i);
+releaseTimeout({exists:()=>true,data:()=>free});await flush();
+assert.equal(get('currentState').textContent,'Unavailable');assert.equal(get('pay').disabled,true);
+records.one=free;await run('refreshSubscription()');assert.equal(get('pay').disabled,false);
+assert.match(get('checkoutAvailability').textContent,/Ready for a test payment/);
+// Timeout during the mandatory pre-check cannot start a payment.
+let releasePrecheck;override=new Promise(r=>releasePrecheck=r);
+get('pay').onclick();assert.equal(get('pay').disabled,true);
+await new Promise(r=>setTimeout(r,20));
+assert.equal(get('pay').disabled,true);assert.equal(get('refreshSubscription').disabled,false);
+assert.equal(calls.filter(([op])=>op==='start').length,startCount);
+releasePrecheck({exists:()=>true,data:()=>free});await flush();
+assert.equal(get('pay').disabled,true);assert.equal(get('currentState').textContent,'Unavailable');
+await run('refreshSubscription()');assert.equal(get('pay').disabled,false);
+await switchTo(null);assert.equal(get('pay').disabled,true);
+console.log('PASS: stable buttons during background refresh, duplicate refresh suppression, fresh pre-check during refresh, deadline and late response protection, retry recovery.');
