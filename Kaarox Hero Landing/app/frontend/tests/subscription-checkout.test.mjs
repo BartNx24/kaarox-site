@@ -119,3 +119,27 @@ assert.equal(get('pay').disabled,true);assert.equal(get('currentState').textCont
 await run('refreshSubscription()');assert.equal(get('pay').disabled,false);
 await switchTo(null);assert.equal(get('pay').disabled,true);
 console.log('PASS: stable buttons during background refresh, duplicate refresh suppression, fresh pre-check during refresh, deadline and late response protection, retry recovery.');
+
+// Read-only server diagnostic must not authorize or disable a Sandbox payment.
+context.setTimeout=setTimeout;
+records.one=free;await switchTo('one');
+let pilotReply={eligibleForPilot:false,reason:'ENTITLEMENT_MISSING'};
+let pilotFailure=false,pilotOverride=null;
+context.eligibilityMock=async()=>{if(pilotFailure)throw Error('mock unavailable');if(pilotOverride){const pending=pilotOverride;pilotOverride=null;return pending;}return {data:pilotReply};};
+run('eligibilityCall=eligibilityMock;render()');
+assert.equal(get('checkPilotEligibility').disabled,false);
+get('checkPilotEligibility').onclick();await flush();
+assert.match(get('pilotEligibilityStatus').textContent,/subscription record is missing/i);
+assert.match(get('pilotEligibilityReason').textContent,/ENTITLEMENT_MISSING/);
+assert.equal(get('pay').disabled,false,'Diagnostic does not change Sandbox eligibility');
+run("lang='fr';render()");assert.match(get('pilotEligibilityStatus').textContent,/manquant/);run("lang='en';render()");
+pilotReply={eligibleForPilot:true,reason:'CONFIRMED_FREE_RECORD'};await run('checkPilotEligibility()');
+assert.match(get('pilotEligibilityStatus').textContent,/passed the initial/);
+pilotReply={eligibleForPilot:true,reason:'ENTITLEMENT_MISSING'};await run('checkPilotEligibility()');assert.match(get('pilotEligibilityStatus').textContent,/could not be completed/);
+pilotFailure=true;await run('checkPilotEligibility()');assert.equal(get('checkPilotEligibility').disabled,false);assert.match(get('pilotEligibilityStatus').textContent,/could not be completed/);pilotFailure=false;
+let finishPilot;pilotOverride=new Promise(r=>finishPilot=r);const oldPilot=run('checkPilotEligibility()');
+await switchTo('two');pilotReply={eligibleForPilot:false,reason:'ACTIVE_PAID_MEMBERSHIP'};await run('checkPilotEligibility()');
+finishPilot({data:{eligibleForPilot:true,reason:'CONFIRMED_FREE_RECORD'}});await oldPilot;
+assert.match(get('pilotEligibilityReason').textContent,/ACTIVE_PAID_MEMBERSHIP/);assert.equal(get('pay').disabled,true);
+await switchTo(null);await run('checkPilotEligibility(null)');assert.equal(get('pilotEligibility').hidden,true);assert.equal(get('pilotEligibilityReason').textContent,'');
+console.log('PASS: read-only production eligibility, missing record guidance, translations, invalid responses, retry, account isolation and unchanged Sandbox controls.');

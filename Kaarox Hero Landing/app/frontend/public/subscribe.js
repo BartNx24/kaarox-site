@@ -111,7 +111,58 @@ function renderStoreManagement(user,s){
   if(locked)link.href=apple?'https://apps.apple.com/account/subscriptions':'https://play.google.com/store/account/subscriptions';
   else link.removeAttribute('href');
 }
+// Read-only pilot diagnostic. This result is not an authorization to pay,
+// and is intentionally independent of the existing Sandbox controls.
+let eligibilityCall, pilotDiagnostic=null, pilotRequest=0;
+const pilotReasons={
+  CONFIRMED_FREE_RECORD:['Your Free account record passed the initial production eligibility check.','Votre compte gratuit a réussi la vérification initiale d’éligibilité.'],
+  ENTITLEMENT_MISSING:['Your subscription record is missing. Restore purchases in the Kaarox app if you have a store subscription, or contact support to recover your account. Do not delete other records.','Votre dossier d’abonnement est manquant. Restaurez vos achats dans Kaarox si vous avez un abonnement en boutique, ou contactez le support pour récupérer votre compte. Ne supprimez pas d’autres dossiers.'],
+  ACTIVE_PAID_MEMBERSHIP:['You already have an active paid membership. Manage it with your original payment provider.','Vous avez déjà un abonnement payant actif. Gérez-le auprès de votre moyen de paiement d’origine.'],
+  VERIFIED_EMAIL_REQUIRED:['A verified email account is required for the initial production pilot.','Un compte avec une adresse e-mail vérifiée est requis pour le test initial en production.'],
+  SIGN_IN_REQUIRED:['Sign in again to check eligibility.','Reconnectez-vous pour vérifier votre éligibilité.'],
+  PROFILE_REVIEW_REQUIRED:['Your Kaarox profile needs verification. Contact support.','Votre profil Kaarox doit être vérifié. Contactez le support.'],
+  ACCOUNT_RESTRICTED:['Your account is not currently eligible for checkout. Contact support.','Votre compte ne permet pas actuellement de payer. Contactez le support.'],
+  ENTITLEMENT_REVIEW_REQUIRED:['Your subscription record needs review before a production purchase. Contact support.','Votre dossier d’abonnement doit être vérifié avant un paiement réel. Contactez le support.'],
+  REVIEW_ACCESS:['This account has review access and is not eligible for the initial pilot.','Ce compte dispose d’un accès de vérification et ne peut pas participer au test initial.'],
+  TRIAL_REVIEW_REQUIRED:['Your trial requires review before a production purchase.','Votre période d’essai doit être vérifiée avant un paiement réel.'],
+  PROFILE_CONFLICT:['Your profile and subscription records disagree. Contact support to reconcile them.','Votre profil et votre dossier d’abonnement ne correspondent pas. Contactez le support.'],
+  PAYMENT_HISTORY_REVIEW_REQUIRED:['Previous payment history requires verification before switching providers. Contact support.','Votre historique de paiement doit être vérifié avant de changer de fournisseur. Contactez le support.']
+};
+function renderPilotEligibility(user){
+  $('pilotEligibility').hidden=!user;
+  const d=pilotDiagnostic?.uid===user?.uid?pilotDiagnostic:null;
+  $('checkPilotEligibility').disabled=!user||!eligibilityCall||d?.state==='loading';
+  $('pilotEligibilityReason').hidden=true;$('pilotEligibilityReason').textContent='';
+  let message;
+  if(!eligibilityCall)message=t('Production eligibility service unavailable.','Service d’éligibilité au paiement réel indisponible.');
+  else if(d?.state==='loading')message=t('Checking your account on the server…','Vérification de votre compte sur le serveur…');
+  else if(d?.state==='error')message=t('The server check could not be completed. Retry or contact support.','La vérification serveur a échoué. Réessayez ou contactez le support.');
+  else if(d?.state==='ready'){
+    message=t(...pilotReasons[d.reason]);
+    $('pilotEligibilityReason').hidden=false;$('pilotEligibilityReason').textContent=t('Reference: ','Référence : ')+d.reason;
+  }else message=t('Check your account to see the current eligibility result.','Vérifiez votre compte pour connaître son éligibilité actuelle.');
+  $('pilotEligibilityStatus').textContent=message;
+}
+async function checkPilotEligibility(user=auth?.currentUser){
+  const request=++pilotRequest;
+  pilotDiagnostic=user&&eligibilityCall?{uid:user.uid,state:'loading'}:null;
+  renderPilotEligibility(user);
+  if(!pilotDiagnostic)return;
+  try{
+    const {data}=await readWithDeadline(eligibilityCall({}),SUBSCRIPTION_READ_TIMEOUT_MS);
+    if(request!==pilotRequest||auth?.currentUser?.uid!==user.uid)return;
+    if(!data||typeof data.eligibleForPilot!=='boolean'||!Object.hasOwn(pilotReasons,data.reason)||data.eligibleForPilot!==(data.reason==='CONFIRMED_FREE_RECORD'))throw Error('Invalid eligibility response');
+    pilotDiagnostic={uid:user.uid,state:'ready',reason:data.reason};
+  }catch(e){
+    if(request!==pilotRequest||auth?.currentUser?.uid!==user.uid)return;
+    pilotDiagnostic={uid:user.uid,state:'error'};
+  }finally{
+    if(request===pilotRequest&&auth?.currentUser?.uid===user.uid)renderPilotEligibility(user);
+  }
+}
+$('checkPilotEligibility').onclick=()=>{if(!$('checkPilotEligibility').disabled)void checkPilotEligibility();};
 function renderSubscription(user){
+  renderPilotEligibility(user);
   $('currentSubscription').hidden=!user;
   const s=displayedSubscription();
   renderStoreManagement(user,s);
@@ -206,7 +257,7 @@ $('discard').onclick=()=>{if(!busy&&confirm(t('Forget this local test order? Thi
 async function run(fn){if(busy)return;busy=true;render();try{await fn();}catch(e){console.warn('Kaarox checkout request failed:',e.code||'unknown');setStatus('Request unsuccessful. Check your details or contact Kaarox support.','La demande a échoué. Vérifiez vos informations ou contactez le support Kaarox.');}finally{busy=false;render();maybeAutoCheckReturn();}}
 $('login').onsubmit=e=>{e.preventDefault();if(!authReady||auth.currentUser)return;run(async()=>{try{await sdk.signInWithEmailAndPassword(auth,$('email').value.trim(),$('password').value);setStatus('Signed in.','Connexion réussie.');}finally{$('password').value='';}});};
 $('phoneLogin').onsubmit=e=>{e.preventDefault();if(!phoneCall||!authReady||auth.currentUser)return;run(async()=>{const phoneNumber=internationalPhone($('countryCode').value,$('phoneNumber').value);try{if(!phoneNumber){setStatus('Enter a valid phone number matching the selected country code.','Saisissez un numéro valide correspondant à l’indicatif sélectionné.');return;}const {data}=await phoneCall({phoneNumber,mode:'passwordLogin',password:$('phonePassword').value});if(typeof data?.customToken!=='string')throw Error('Invalid response');await sdk.signInWithCustomToken(auth,data.customToken);setStatus('Signed in.','Connexion réussie.');}finally{$('phonePassword').value='';}});};
-$('signout').onclick=()=>run(async()=>{await sdk.signOut(auth);++subscriptionRequest;subscriptionData=null;subscriptionUid=null;subscriptionPhase='idle';subscriptionRefreshing=false;const u=new URL(location.href);for(const p of ['order','token','PayerID','paypalReturn','paypalCancel'])u.searchParams.delete(p);history.replaceState(null,'',u);setStatus('Signed out.','Déconnexion réussie.');});
+$('signout').onclick=()=>run(async()=>{await sdk.signOut(auth);++pilotRequest;pilotDiagnostic=null;++subscriptionRequest;subscriptionData=null;subscriptionUid=null;subscriptionPhase='idle';subscriptionRefreshing=false;const u=new URL(location.href);for(const p of ['order','token','PayerID','paypalReturn','paypalCancel'])u.searchParams.delete(p);history.replaceState(null,'',u);setStatus('Signed out.','Déconnexion réussie.');});
 $('pay').onclick=()=>{if(busy||!api||!auth?.currentUser||savedOrder()||!currentSubscription().canPurchase)return;run(async()=>{const user=auth.currentUser;const plan=selected('plan'),period=selected('period');if(!await refreshSubscription(user)||auth.currentUser?.uid!==user.uid){setStatus('Subscription is not eligible for a new checkout.','Votre abonnement ne permet pas un nouveau paiement.');return;}const key=orderKey();if(savedOrder())return;paymentFeedback=null;renderPaymentFeedback();const requestKey=key+':request:'+plan+':'+period;let checkoutId=sessionStorage.getItem(requestKey);if(!checkoutId){checkoutId=crypto.randomUUID();sessionStorage.setItem(requestKey,checkoutId);}const {data}=await api.start({plan,period,checkoutId,returnOrigin:location.origin});if(typeof data?.orderId!=='string')throw Error('Invalid order');localStorage.setItem(key,data.orderId);sessionStorage.removeItem(requestKey);if(auth.currentUser?.uid!==user.uid)return;if(data.redirectUrl){const url=new URL(data.redirectUrl);if(url.protocol!=='https:'||!['www.sandbox.paypal.com','sandbox.paypal.com'].includes(url.hostname))throw Error('Invalid redirect');location.assign(url.href);}else setStatus('Existing payment found. Check its status.','Un paiement existe déjà. Vérifiez son statut.');});};
 $('check').onclick=()=>{if(!api||!auth?.currentUser||!savedOrder()||busy)return;run(async()=>{
   const uid=auth.currentUser.uid,id=savedOrder();setPaymentFeedback('verifying',uid);
@@ -264,10 +315,11 @@ async function initializeBackend(){
       const checkSdk=await import(base+'firebase-app-check.js');checkSdk.initializeAppCheck(app,{provider:new checkSdk.ReCaptchaEnterpriseProvider(config.appCheckSiteKey),isTokenAutoRefreshEnabled:true});appCheckReady=true;
     }
     auth=sdk.getAuth(app);
+    if(appCheckReady){const functions=functionsSdk.getFunctions(app,'europe-west1');eligibilityCall=functionsSdk.httpsCallable(functions,'getKaaroxCheckoutEligibility');}
     if(config.webPhoneAuthEnabled===true && appCheckReady){const phoneFunctions=functionsSdk.getFunctions(app,'europe-west1');phoneCall=functionsSdk.httpsCallable(phoneFunctions,'phone_requestOtp');}
     if(config.paypalSandboxEnabled===true && appCheckReady){const functions=functionsSdk.getFunctions(app,'europe-west1');api={start:functionsSdk.httpsCallable(functions,'createPayPalSandboxOrder'),check:functionsSdk.httpsCallable(functions,'capturePayPalSandboxOrder')};}
     try {firestoreSdk=await import(base+'firebase-firestore.js');firestore=firestoreSdk.getFirestore(app);}catch(e){console.warn('Subscription service unavailable:',e.code||'unknown');}
-    sdk.onAuthStateChanged(auth,user=>{authReady=true;void refreshSubscription(user);maybeAutoCheckReturn();});
+    sdk.onAuthStateChanged(auth,user=>{authReady=true;void refreshSubscription(user);void checkPilotEligibility(user);maybeAutoCheckReturn();});
     // Recheck on return to the tab and periodically; no cached grants are used.
     window.addEventListener('focus',()=>{if(auth?.currentUser)void refreshSubscription(auth.currentUser,{background:true});});
     setInterval(()=>{if(auth?.currentUser&&document.visibilityState==='visible')void refreshSubscription(auth.currentUser,{background:true});},60000);setStatus('TEST MODE — no real subscription or payment.','MODE TEST — aucun abonnement ni paiement réel.');
