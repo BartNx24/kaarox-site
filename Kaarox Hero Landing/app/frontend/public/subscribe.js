@@ -22,10 +22,28 @@ async function refreshSubscription(user=auth?.currentUser){
   }
   render();return currentSubscription().canPurchase===true;
 }
+// Keep store-managed subscriptions on their original payment provider.
+function storeManaged(s){
+  return ['basic','standard','premium'].includes(s.plan) && ['apple','google'].includes(s.provider) && !s.canPurchase && ['active','pending','review','ended'].includes(s.state);
+}
+function renderStoreManagement(user,s){
+  const locked=!!user && storeManaged(s);
+  $('storeManagement').hidden=!locked;
+  $('planOptions').hidden=locked;
+  $('changeStorePlan').disabled=true;
+  const link=$('manageStoreSubscription');
+  const apple=locked && s.provider==='apple';
+  $('storeManagementTitle').textContent=!locked?'':apple?t('Managed by Apple','Géré par Apple'):t('Managed by Google Play','Géré par Google Play');
+  $('storeManagementText').textContent=!locked?'':apple?t('Your subscription was purchased through the Apple App Store. To upgrade, downgrade or cancel your subscription, please manage it through Apple.','Votre abonnement a été acheté sur l’App Store. Pour changer d’offre ou résilier votre abonnement, gérez-le auprès d’Apple.'):t('Your subscription was purchased through Google Play. To upgrade, downgrade or cancel your subscription, please manage it through Google Play.','Votre abonnement a été acheté sur Google Play. Pour changer d’offre ou résilier votre abonnement, gérez-le auprès de Google Play.');
+  link.textContent=!locked?'':apple?t('Manage Apple subscription','Gérer l’abonnement Apple'):t('Manage Google Play subscription','Gérer l’abonnement Google Play');
+  if(locked)link.href=apple?'https://apps.apple.com/account/subscriptions':'https://play.google.com/store/account/subscriptions';
+  else link.removeAttribute('href');
+}
 function renderSubscription(user){
   $('currentSubscription').hidden=!user;
-  if(!user)return;
   const s=currentSubscription();
+  renderStoreManagement(user,s);
+  if(!user)return;
   const planNames={free:t('Free','Gratuit'),trial:t('Trial','Essai'),basic:'Basic',standard:'Standard',premium:'Premium'};
   const labels={loading:t('Checking…','Vérification…'),error:t('Unavailable','Indisponible'),unknown:t('Not confirmed','Non confirmé'),idle:t('Checking…','Vérification…'),free:t('Free access','Accès gratuit'),active:t('Active','Actif'),ended:t('Ended','Terminé'),pending:t('Pending / on hold','En attente / suspendu'),review:t('Needs review','À vérifier'),test:t('Test record','Dossier de test')};
   $('currentPlanLabel').textContent=s.state==='ended'?t('Previous plan','Offre précédente'):['review','test','pending'].includes(s.state)?t('Recorded plan','Offre enregistrée'):t('Current plan','Offre actuelle');
@@ -34,6 +52,8 @@ function renderSubscription(user){
   $('subscriptionDetails').hidden=!s.plan;
   $('currentProvider').textContent=({apple:'Apple App Store',google:'Google Play',paypal:'PayPal'})[s.provider]||'—';
   $('currentPeriod').textContent=s.period==='monthly'?t('Monthly','Mensuel'):['annual','yearly'].includes(s.period)?t('Annual','Annuel'):s.plan==='trial'?t('Trial','Essai'): '—';
+  $('currentPlanMeta').hidden=!s.provider||!s.period;
+  $('currentPlanMeta').textContent=!s.provider||!s.period?'':`${$('currentPeriod').textContent} · ${$('currentProvider').textContent}`;
   $('currentEnd').textContent=s.end?new Intl.DateTimeFormat(lang==='fr'?'fr-FR':'en-GB',{dateStyle:'long'}).format(new Date(s.end)):'—';
   $('currentRenewal').textContent=s.renewal===true?t('Enabled','Activé'):s.renewal===false?t('No','Non'):s.plan==='free'?'—':t('Not confirmed','Non confirmé');
   let note;
@@ -97,13 +117,13 @@ function render(){
     const marker=$(id+'Current'), isCurrent=!!user&&membership.state==='active'&&membership.plan===id;
     marker.hidden=!isCurrent;marker.textContent=t('Current plan','Offre actuelle');marker.closest('.plan').dataset.current=String(isCurrent);
   }
-  $('billingSummary').textContent=t(`Selected: ${plan} · ${money(plans[plan][period])} USD · ${annual?'365 days':'30 days'}`,`Sélection : ${plan} · ${money(plans[plan][period])} USD · ${annual?'365 jours':'30 jours'}`);
+  $('billingSummary').textContent=user&&storeManaged(membership)?t('Your plan is managed by your original app store. Website plan changes are unavailable.','Votre offre est gérée par la boutique d’origine. Les changements d’offre sur le site sont indisponibles.'):t(`Selected: ${plan} · ${money(plans[plan][period])} USD · ${annual?'365 days':'30 days'}`,`Sélection : ${plan} · ${money(plans[plan][period])} USD · ${annual?'365 jours':'30 jours'}`);
   $('authChoices').hidden=!!user;$('login').hidden=!!user||phone;$('phoneLogin').hidden=!!user||!phone;$('account').hidden=!user;
   $('accountEmail').textContent=user?.email||user?.phoneNumber||'';
   $('signin').disabled=!authReady||busy;$('phoneSignin').disabled=!authReady||!phoneCall||busy;
   $('phoneNotice').hidden=!!phoneCall;$('signout').disabled=busy;
   $('pay').disabled=!api||!user||busy||!!savedOrder()||!membership.canPurchase;$('check').disabled=!api||!user||busy||!savedOrder();$('discard').disabled=!user||busy||!savedOrder();
-  document.querySelectorAll('input[name=plan],input[name=period],input[name=authMethod]').forEach(el=>el.disabled=busy);
+  document.querySelectorAll('input[name=plan],input[name=period],input[name=authMethod]').forEach(el=>el.disabled=busy||(!!user&&storeManaged(membership)&&el.name!=='authMethod'));
 }
 $('lang').onclick=()=>{lang=lang==='en'?'fr':'en';document.documentElement.lang=lang;$('lang').textContent=lang==='en'?'FR':'EN';document.querySelectorAll('[data-en]').forEach(el=>el.textContent=el.dataset[lang]);$('phoneNumber').placeholder=t('Enter phone number','Saisissez votre numéro');renderCountryCodes();$('status').textContent=t(...statusMessage);render();};
 document.querySelectorAll('input[type=radio]').forEach(el=>el.addEventListener('change',()=>{if(el.name==='authMethod'){$('password').value='';$('phonePassword').value='';}else {const url=new URL(location.href);url.searchParams.set(el.name,selected(el.name));history.replaceState(null,'',url);}render();}));
