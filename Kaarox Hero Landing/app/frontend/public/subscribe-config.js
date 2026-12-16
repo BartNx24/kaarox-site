@@ -21,7 +21,7 @@ export const sandboxMode = true;
 export const webAuthEnabled = true;
 
 // Phone authentication
-export const webPhoneAuthEnabled = false;
+export const webPhoneAuthEnabled = true;
 
 // PayPal Sandbox checkout
 export const paypalSandboxEnabled = true;
