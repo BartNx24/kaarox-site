@@ -143,3 +143,50 @@ finishPilot({data:{eligibleForPilot:true,reason:'CONFIRMED_FREE_RECORD'}});await
 assert.match(get('pilotEligibilityReason').textContent,/ACTIVE_PAID_MEMBERSHIP/);assert.equal(get('pay').disabled,true);
 await switchTo(null);await run('checkPilotEligibility(null)');assert.equal(get('pilotEligibility').hidden,true);assert.equal(get('pilotEligibilityReason').textContent,'');
 console.log('PASS: read-only production eligibility, missing record guidance, translations, invalid responses, retry, account isolation and unchanged Sandbox controls.');
+
+// Stage 6E: real response contract from the deployed Live checkout backend.
+context.location.href='https://kaarox.test/subscribe.html';
+run("config={firebaseConfig:{projectId:'mock'},sandboxMode:false,paypalSandboxEnabled:false,paypalLiveEnabled:false};api=null;render()");
+assert.equal(run('checkoutMode()'),null);assert.equal(get('pay').disabled,true);
+run('config.paypalLiveEnabled=true');assert.equal(run('checkoutMode()'),'Live');
+run('config.paypalSandboxEnabled=true');assert.equal(run('checkoutMode()'),null);
+run('config.sandboxMode=true');assert.equal(run('checkoutMode()'),null);
+run('config.paypalLiveEnabled=false');assert.equal(run('checkoutMode()'),'Sandbox');
+run('config.sandboxMode=false;config.paypalSandboxEnabled=false;config.paypalLiveEnabled=true;api=apiMock');
+records.one=free;await switchTo('one');pilotReply={eligibleForPilot:false,reason:'PHONE_PILOT_NOT_ENABLED'};await run('checkPilotEligibility()');
+assert.match(get('pilotEligibilityStatus').textContent,/not enabled/);assert.equal(get('pay').disabled,true);
+pilotReply={eligibleForPilot:false,reason:'VERIFIED_PHONE_REQUIRED'};await run('checkPilotEligibility()');assert.match(get('pilotEligibilityStatus').textContent,/verified phone/);
+pilotReply={eligibleForPilot:true,reason:'CONFIRMED_FREE_RECORD'};await run('checkPilotEligibility()');assert.equal(get('pay').disabled,false);assert.equal(get('discard').hidden,true);
+const liveKey='kaaroxPayPalLiveOrder:mock:one';
+localStorage.setItem(key,'SANDBOX12345');assert.equal(run('savedOrder()'),'');
+context.location.href='https://kaarox.test/subscribe.html?paypalReturn=1&token=SANDBOX12345';
+run('autoCheckedReturn=false;render();maybeAutoCheckReturn()');assert.equal(get('pay').disabled,true);assert.equal(get('check').disabled,true);assert.equal(run('savedOrder()'),'');assert.equal(localStorage.getItem(liveKey),null);
+context.location.href='https://kaarox.test/subscribe.html';
+run('paymentFeedback=null;render()');localStorage.setItem(liveKey,orderId);run('render()');assert.equal(get('paymentResult').dataset.state,'unverified');assert.equal(get('pay').disabled,true);
+resultData={orderId,paymentStatus:'pending',grantState:'none'};get('check').onclick();await flush();assert.equal(get('paymentResult').dataset.state,'pending');assert.equal(localStorage.getItem(liveKey),orderId);
+get('discard').onclick();assert.equal(localStorage.getItem(liveKey),orderId);
+resultData={orderId,paymentStatus:'paid',grantState:'manual_review'};get('check').onclick();await flush();assert.equal(get('paymentResult').dataset.state,'paid_review');assert.equal(localStorage.getItem(liveKey),orderId);
+resultData={orderId,paymentStatus:'paid',grantState:'applied'};get('check').onclick();await flush();assert.equal(get('paymentResult').dataset.state,'paid_review');
+const paypalActive={...free,plan:'basic',store:'paypal',source:'paypal_web',environment:'production',billingCycle:'monthly',productId:'kaarox_web_basic_monthly',autoRenewEnabled:false,paypalOrderId:orderId,paypalCaptureId:'CAPTURE12345',transactionId:'CAPTURE12345',verifiedAt:Date.now(),subscriptionStatus:'active',subscriptionEndDate:Date.now()+86400000};
+records.one={...paypalActive,paypalOrderId:'OTHERORDER123'};get('check').onclick();await flush();assert.equal(get('paymentResult').dataset.state,'paid_review');
+records.one=paypalActive;get('check').onclick();await flush();assert.equal(get('paymentResult').dataset.state,'success');assert.equal(localStorage.getItem(liveKey),null);assert.equal(localStorage.getItem(key),'SANDBOX12345');assert.equal(get('pay').disabled,true);
+// Recovery may complete after the browser is closed: read-only refresh confirms it.
+localStorage.setItem(liveKey,orderId);run('paymentFeedback=null');await run('refreshSubscription()');assert.equal(get('paymentResult').dataset.state,'success');assert.equal(localStorage.getItem(liveKey),null);
+// The server, not the return URL or an arbitrary paid-looking response, is authoritative.
+records.one=free;await switchTo('one');await run('checkPilotEligibility()');run('paymentFeedback=null;render()');localStorage.setItem(liveKey,orderId);resultData={orderId:'OTHERORDER123',paymentStatus:'paid',grantState:'applied'};get('check').onclick();await flush();assert.equal(get('paymentResult').dataset.state,'unverified');assert.equal(localStorage.getItem(liveKey),orderId);
+context.location.href='https://kaarox.test/subscribe.html?paypalLiveCancel=1&token='+orderId;const n=calls.length;run('autoCheckedReturn=false;maybeAutoCheckReturn()');assert.equal(get('paymentResult').dataset.state,'cancelled');assert.equal(calls.length,n);
+context.location.href='https://kaarox.test/subscribe.html';localStorage.removeItem(liveKey);run('paymentFeedback=null;render()');
+// Interrupted create: keep a durable marker, no second attempt and no local discard.
+context.apiMock.start=async data=>{calls.push(['start',data]);throw Error('mock ambiguous create');};get('pay').onclick();await flush();assert(localStorage.getItem(liveKey+':attempt'));assert.equal(get('pay').disabled,true);const n2=calls.length;get('pay').onclick();await flush();assert.equal(calls.length,n2);
+console.log('PASS: Live mode isolation, safe disabled/mixed flags, phone reasons, pending and paid-review states, verified activation, webhook refresh, wrong-order rejection, cancellation and interrupted creation lock.');
+// A Live return invokes only the selected Live adapter, never the Sandbox key.
+localStorage.removeItem(liveKey+':attempt');context.location.href='https://kaarox.test/subscribe.html?paypalLiveReturn=1&token='+orderId;
+resultData={orderId,paymentStatus:'pending',grantState:'none'};run('autoCheckedReturn=false;render();maybeAutoCheckReturn()');await flush();assert.equal(get('paymentResult').dataset.state,'pending');assert.equal(localStorage.getItem(liveKey),orderId);assert.equal(localStorage.getItem(key),'SANDBOX12345');
+context.location.href='https://kaarox.test/subscribe.html';localStorage.removeItem(liveKey);run('paymentFeedback=null;render()');
+// The last fresh eligibility read can veto a previously eligible account.
+pilotReply={eligibleForPilot:false,reason:'PAYMENT_HISTORY_REVIEW_REQUIRED'};const beforeVeto=calls.length;get('pay').onclick();await flush();assert.equal(calls.length,beforeVeto);assert.equal(get('pay').disabled,true);
+pilotReply={eligibleForPilot:true,reason:'CONFIRMED_FREE_RECORD'};await run('checkPilotEligibility()');
+let redirect=null;context.location.assign=url=>{redirect=url;};context.apiMock.start=async data=>{calls.push(['start',data]);return {data:{orderId,redirectUrl:'https://www.sandbox.paypal.com/checkoutnow?token='+orderId}};};
+get('pay').onclick();await flush();assert.equal(redirect,null);assert.equal(localStorage.getItem(liveKey),orderId);assert.equal(get('pay').disabled,true);
+localStorage.removeItem(liveKey);localStorage.removeItem(liveKey+':attempt');run('paymentFeedback=null;render()');context.apiMock.start=async data=>({data:{orderId,redirectUrl:'https://www.paypal.com/checkoutnow?token='+orderId}});get('pay').onclick();await flush();assert.equal(redirect,'https://www.paypal.com/checkoutnow?token='+orderId);
+console.log('PASS: Live return handling, fresh server veto and strict Live redirect host validation.');

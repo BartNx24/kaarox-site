@@ -1,30 +1,17 @@
-// Public Firebase web configuration.
-// Never place payment API secrets here.
-
+// Public Firebase web configuration. Never put payment API secrets here.
 export const firebaseConfig = {
   apiKey: "AIzaSyBs7pRnnJKpY39oQ-8TUaTSi_3ZgYfnt8s",
   authDomain: "nexus-601bd.firebaseapp.com",
   projectId: "nexus-601bd",
   appId: "1:873657897341:web:f071a476f9372e3b523c14"
 };
-
-// Firebase Functions region
 export const functionsRegion = "europe-west1";
-
-// Firebase App Check
 export const appCheckSiteKey = "6LcAZkYuAAAAAMwiKU-5bo7Pv1W3Lf_X4iVDj6uP";
-
-// Payment environment
-export const sandboxMode = true;
-
-// Website authentication
 export const webAuthEnabled = true;
-
-// Phone authentication
 export const webPhoneAuthEnabled = true;
-
-// PayPal Sandbox checkout
+// Preserve the existing Sandbox mode. Do not enable the Live pilot yet.
+export const sandboxMode = true;
 export const paypalSandboxEnabled = true;
-
-// Keep legacy checkout disabled
+export const paypalLiveEnabled = false;
+// Legacy checkout remains disabled.
 export const checkoutEnabled = false;
